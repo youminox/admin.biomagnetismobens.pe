@@ -40,6 +40,15 @@ export interface ProspectoWithStatus extends Prospecto {
   can_send: boolean;
 }
 
+export interface TemplateImage {
+  id: string;
+  url: string;
+  alt: string;
+  link_url: string;
+  position: "top" | "middle" | "bottom" | "inline";
+  width: number;
+}
+
 export interface EmailTemplate {
   id: string;
   nombre: string;
@@ -48,6 +57,7 @@ export interface EmailTemplate {
   asunto_base: string;
   cuerpo_base: string;
   firma_html: string;
+  imagenes: TemplateImage[];
   updated_at: string;
 }
 

@@ -151,6 +151,32 @@ function sanitizeQueueUpdate(values: Record<string, unknown>) {
   return out;
 }
 
+function sanitizeTemplateImages(raw: unknown) {
+  if (!Array.isArray(raw)) return [];
+  const allowedPos = ["top", "middle", "bottom", "inline"];
+  return raw
+    .slice(0, 8)
+    .map((item, idx) => {
+      const obj = (item || {}) as Record<string, unknown>;
+      const url = String(obj.url || "").trim();
+      if (!url.startsWith("https://")) return null;
+      const linkRaw = String(obj.link_url || "").trim();
+      const link_url = linkRaw && /^https?:\/\//i.test(linkRaw) ? linkRaw.slice(0, 300) : "";
+      const pos = allowedPos.includes(String(obj.position)) ? String(obj.position) : "bottom";
+      const wNum = Math.round(Number(obj.width || 540));
+      const width = Number.isFinite(wNum) ? Math.min(600, Math.max(120, wNum)) : 540;
+      return {
+        id: String(obj.id || `img_${idx + 1}`).replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 32) || `img_${idx + 1}`,
+        url: url.slice(0, 500),
+        alt: String(obj.alt || "Biomagnetismo Bens").trim().slice(0, 160),
+        link_url,
+        position: pos,
+        width,
+      };
+    })
+    .filter(Boolean);
+}
+
 function sanitizeTemplateUpdate(values: Record<string, unknown>) {
   const out: Record<string, unknown> = {};
   if ("nombre" in values) out.nombre = String(values.nombre || "").trim().slice(0, 150);
@@ -158,6 +184,7 @@ function sanitizeTemplateUpdate(values: Record<string, unknown>) {
   if ("asunto_base" in values) out.asunto_base = String(values.asunto_base || "").trim().slice(0, 220);
   if ("cuerpo_base" in values) out.cuerpo_base = String(values.cuerpo_base || "").trim().slice(0, 5000);
   if ("firma_html" in values) out.firma_html = String(values.firma_html || "").trim().slice(0, 3000);
+  if ("imagenes" in values) out.imagenes = sanitizeTemplateImages(values.imagenes);
   if (!Object.keys(out).length) throw new Error("Nada que actualizar en plantilla");
   out.updated_at = new Date().toISOString();
   return out;
@@ -293,6 +320,42 @@ Deno.serve(async (req: Request) => {
         const { error } = await supabase.rpc("bens_admin_set_password", { p_email: session.email, p_password: next });
         if (error) return json({ error: error.message }, 400);
         return json(await createSession(session.email, req));
+      }
+      case "upload_image": {
+        const filename = String(body.filename || "imagen.jpg");
+        const contentType = String(body.content_type || "").toLowerCase();
+        const base64 = String(body.base64 || "");
+        const ALLOWED_MIMES: Record<string, string> = {
+          "image/jpeg": "jpg",
+          "image/png": "png",
+          "image/webp": "webp",
+          "image/gif": "gif",
+        };
+        const ext = ALLOWED_MIMES[contentType];
+        if (!ext) return json({ error: "Formato no permitido. Usa JPG, PNG, WebP o GIF." }, 400);
+        if (!base64 || base64.length > 5_600_000) {
+          return json({ error: "Imagen vacía o supera el límite de 4 MB." }, 400);
+        }
+        const rawB64 = base64.includes(",") ? base64.split(",").pop() || "" : base64;
+        const bin = atob(rawB64);
+        if (bin.length > 4 * 1024 * 1024) {
+          return json({ error: "La imagen supera los 4 MB." }, 400);
+        }
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        const cleanBase = filename
+          .replace(/\.[^.]+$/, "")
+          .toLowerCase()
+          .replace(/[^a-z0-9-]+/g, "-")
+          .replace(/^-+|-+$/g, "")
+          .slice(0, 40) || "foto";
+        const objectPath = `bens-email/${Date.now()}-${cleanBase}.${ext}`;
+        const { error: upErr } = await supabase.storage
+          .from("content-images")
+          .upload(objectPath, bytes, { contentType, upsert: false });
+        if (upErr) return json({ error: `Error al subir imagen: ${upErr.message}` }, 500);
+        const { data: pub } = supabase.storage.from("content-images").getPublicUrl(objectPath);
+        return json({ url: pub.publicUrl, path: objectPath });
       }
       case "db":
         return json(await runDb(body));

@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
-import { adminDb } from "@/lib/adminApi";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { adminDb, adminUploadImage } from "@/lib/adminApi";
 import {
   AI_MODEL_OPTIONS,
   type EmailTemplate,
   type ProspectoWithStatus,
   type SendQueue,
+  type TemplateImage,
 } from "@/lib/types";
 
 function localInterpolate(raw: string, p: ProspectoWithStatus | null): string {
@@ -34,27 +35,119 @@ function localInterpolate(raw: string, p: ProspectoWithStatus | null): string {
     .replace(/\{\{\s*ubicacion\s*\}\}/gi, ubicacion);
 }
 
-function buildLocalHtml(bodyText: string, firmaHtml: string): string {
-  const escaped = bodyText
+function escapeHtml(text: string): string {
+  return text
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;");
-  const blocks = escaped
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function renderLocalImageHtml(img: TemplateImage): string {
+  const w = Math.min(600, Math.max(120, Math.round(Number(img.width || 540))));
+  const alt = escapeHtml(img.alt || "Biomagnetismo Bens");
+  const imgTag = `<img src="${escapeHtml(img.url)}" alt="${alt}" width="${w}" style="display:block;margin:0 auto;width:100%;max-width:${w}px;height:auto;border-radius:10px;border:0;" />`;
+  const inner =
+    img.link_url && /^https?:\/\//i.test(img.link_url)
+      ? `<a href="${escapeHtml(img.link_url)}" target="_blank" rel="noreferrer" style="text-decoration:none;">${imgTag}</a>`
+      : imgTag;
+  return `<div style="margin:16px 0;text-align:center;">${inner}</div>`;
+}
+
+function buildLocalHtml(bodyText: string, firmaHtml: string, images: TemplateImage[]): string {
+  const validImages = (images || []).filter((i) => i && i.url && i.url.startsWith("https://"));
+  const topBlocks = validImages.filter((i) => i.position === "top").map(renderLocalImageHtml);
+  const midBlocks = validImages.filter((i) => i.position === "middle").map(renderLocalImageHtml);
+  const botBlocks = validImages.filter((i) => i.position === "bottom").map(renderLocalImageHtml);
+
+  const inlineMap = new Map<string, TemplateImage>();
+  validImages.forEach((img, idx) => {
+    inlineMap.set(`{{imagen_${idx + 1}}}`, img);
+    if (img.id) inlineMap.set(`{{${img.id}}}`, img);
+  });
+
+  const paragraphs = bodyText
     .split(/\n{2,}/)
     .map((b) => b.trim())
-    .filter(Boolean)
-    .map((b) => {
-      const linked = b
+    .filter(Boolean);
+  const middleInsertIdx = paragraphs.length > 1 ? 1 : 0;
+  const rendered: string[] = [...topBlocks];
+
+  paragraphs.forEach((para, idx) => {
+    const direct = inlineMap.get(para);
+    if (direct) {
+      rendered.push(renderLocalImageHtml(direct));
+    } else {
+      let linked = escapeHtml(para)
         .replace(
           /(https?:\/\/[^\s<]+)/g,
           '<a href="$1" style="color:#0284c7;text-decoration:underline;font-weight:600;">$1</a>'
         )
         .replace(/\n/g, "<br>");
-      return `<p style="margin:0 0 14px;">${linked}</p>`;
-    })
-    .join("");
+      for (const [marker, img] of inlineMap.entries()) {
+        const escMarker = escapeHtml(marker);
+        if (linked.includes(escMarker)) {
+          linked = linked.split(escMarker).join(renderLocalImageHtml(img));
+        }
+      }
+      rendered.push(`<p style="margin:0 0 14px;">${linked}</p>`);
+    }
+    if (idx === middleInsertIdx && midBlocks.length > 0) {
+      rendered.push(...midBlocks);
+    }
+  });
 
-  return `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#1e293b;font-size:14.5px;line-height:1.65;">${blocks}${firmaHtml}</div>`;
+  rendered.push(...botBlocks);
+
+  return `<div style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#1e293b;font-size:14.5px;line-height:1.65;">${rendered.join("")}${firmaHtml}</div>`;
+}
+
+async function prepareImageForUpload(
+  file: File
+): Promise<{ filename: string; content_type: string; base64: string }> {
+  const allowed = ["image/jpeg", "image/png", "image/webp", "image/gif"];
+  if (!allowed.includes(file.type)) {
+    throw new Error("Formato no soportado. Usa JPG, PNG, WebP o GIF.");
+  }
+
+  const readAsDataUrl = (blob: Blob) =>
+    new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ""));
+      reader.onerror = () => reject(new Error("No se pudo leer el archivo"));
+      reader.readAsDataURL(blob);
+    });
+
+  // Si es GIF o pesa < 750 KB y no requiere compresión, subir directo
+  if (file.type === "image/gif" || file.size <= 750 * 1024) {
+    const base64 = await readAsDataUrl(file);
+    return { filename: file.name, content_type: file.type, base64 };
+  }
+
+  // Redimensionar suavemente en canvas hasta máx. 1200px de ancho
+  const dataUrl = await readAsDataUrl(file);
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new Image();
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error("No se pudo procesar la imagen"));
+    el.src = dataUrl;
+  });
+
+  const maxW = 1200;
+  const scale = img.width > maxW ? maxW / img.width : 1;
+  const targetW = Math.round(img.width * scale);
+  const targetH = Math.round(img.height * scale);
+
+  const canvas = document.createElement("canvas");
+  canvas.width = targetW;
+  canvas.height = targetH;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return { filename: file.name, content_type: file.type, base64: dataUrl };
+  ctx.drawImage(img, 0, 0, targetW, targetH);
+
+  const outMime = file.type === "image/png" ? "image/png" : "image/jpeg";
+  const compressed = canvas.toDataURL(outMime, 0.86);
+  return { filename: file.name, content_type: outMime, base64: compressed };
 }
 
 export default function TemplateStudioCard({
@@ -75,8 +168,14 @@ export default function TemplateStudioCard({
   const [draftSubject, setDraftSubject] = useState("");
   const [draftBody, setDraftBody] = useState("");
   const [draftFirma, setDraftFirma] = useState("");
+  const [draftImages, setDraftImages] = useState<TemplateImage[]>([]);
   const [saveBusy, setSaveBusy] = useState(false);
   const [saveMsg, setSaveMsg] = useState("");
+
+  const [uploadBusy, setUploadBusy] = useState(false);
+  const [uploadErr, setUploadErr] = useState("");
+  const [isDragging, setIsDragging] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [aiBusy, setAiBusy] = useState(false);
   const [aiPreview, setAiPreview] = useState<{
@@ -109,8 +208,10 @@ export default function TemplateStudioCard({
     setDraftSubject(currentTemplate.asunto_base);
     setDraftBody(currentTemplate.cuerpo_base);
     setDraftFirma(currentTemplate.firma_html);
+    setDraftImages(Array.isArray(currentTemplate.imagenes) ? currentTemplate.imagenes : []);
     setAiPreview(null);
     setSaveMsg("");
+    setUploadErr("");
   }, [currentTemplate]);
 
   const sampleProspecto = useMemo(() => {
@@ -127,8 +228,8 @@ export default function TemplateStudioCard({
   );
 
   const localPreviewHtml = useMemo(
-    () => buildLocalHtml(localInterpolate(draftBody, sampleProspecto), draftFirma),
-    [draftBody, draftFirma, sampleProspecto]
+    () => buildLocalHtml(localInterpolate(draftBody, sampleProspecto), draftFirma, draftImages),
+    [draftBody, draftFirma, draftImages, sampleProspecto]
   );
 
   const handleSetActiveTemplate = async (id: string) => {
@@ -147,15 +248,63 @@ export default function TemplateStudioCard({
         asunto_base: draftSubject,
         cuerpo_base: draftBody,
         firma_html: draftFirma,
+        imagenes: draftImages,
       })
       .eq("id", currentTemplate.id);
     setSaveBusy(false);
     if (error) {
       setSaveMsg("❌ Error: " + error.message);
     } else {
-      setSaveMsg("✅ Plantilla guardada correctamente");
+      setSaveMsg("✅ Plantilla e imágenes guardadas correctamente");
       await onReload();
     }
+  };
+
+  const handleFilesUpload = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setUploadErr("");
+    setUploadBusy(true);
+    const added: TemplateImage[] = [];
+    try {
+      for (const file of Array.from(files)) {
+        if (draftImages.length + added.length >= 8) {
+          setUploadErr("Máximo 8 imágenes por plantilla.");
+          break;
+        }
+        const prepared = await prepareImageForUpload(file);
+        const res = await adminUploadImage(prepared);
+        if (res.error || !res.url) {
+          setUploadErr(res.error || "No se pudo subir la imagen");
+          continue;
+        }
+        const nextIdx = draftImages.length + added.length + 1;
+        added.push({
+          id: `imagen_${nextIdx}`,
+          url: res.url,
+          alt: file.name.replace(/\.[^.]+$/, "") || "Biomagnetismo Bens",
+          link_url: "https://biomagnetismobens.pe",
+          position: "bottom",
+          width: 540,
+        });
+      }
+      if (added.length > 0) {
+        setDraftImages((prev) => [...prev, ...added]);
+        setSaveMsg("📸 Foto subida. Pulsa 'Guardar Plantilla' para fijar los cambios.");
+      }
+    } catch (err) {
+      setUploadErr((err as Error).message);
+    } finally {
+      setUploadBusy(false);
+      if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  const updateImageField = (idx: number, patch: Partial<TemplateImage>) => {
+    setDraftImages((prev) => prev.map((im, i) => (i === idx ? { ...im, ...patch } : im)));
+  };
+
+  const removeImage = (idx: number) => {
+    setDraftImages((prev) => prev.filter((_, i) => i !== idx));
   };
 
   const handlePreviewWithAi = async () => {
@@ -172,6 +321,7 @@ export default function TemplateStudioCard({
           asunto_base: draftSubject,
           cuerpo_base: draftBody,
           firma_html: draftFirma,
+          imagenes: draftImages,
         },
         ...(sampleProspecto
           ? { prospecto_id: sampleProspecto.id }
@@ -226,7 +376,7 @@ export default function TemplateStudioCard({
             ✉️ Estudio de Plantillas — Previsualización & Edición
           </h2>
           <p className="text-xs text-slate-400 mt-0.5">
-            Visualiza el asunto y cuerpo exacto del email o edita el mensaje base para tus envíos.
+            Visualiza el asunto y cuerpo exacto del email, sube imágenes y edita el mensaje base para tus envíos.
           </p>
         </div>
 
@@ -267,7 +417,7 @@ export default function TemplateStudioCard({
               </p>
               <p className="text-xs text-slate-300 mt-0.5">
                 Al enviar cada correo, la IA adapta ligeramente el asunto, el saludo y 1–2 frases según el{" "}
-                <strong>rubro, distrito y ciudad</strong> de la empresa, manteniendo intacta tu estructura, dirección y firma.
+                <strong>rubro, distrito y ciudad</strong> de la empresa, manteniendo intacta tu estructura, imágenes y firma.
               </p>
             </div>
           </div>
@@ -307,6 +457,7 @@ export default function TemplateStudioCard({
         {templates.map((tpl) => {
           const isSelected = tpl.id === currentTemplate?.id;
           const isActiveQueue = tpl.id === queue?.active_template_id;
+          const imgCount = Array.isArray(tpl.imagenes) ? tpl.imagenes.length : 0;
           return (
             <div
               key={tpl.id}
@@ -326,18 +477,25 @@ export default function TemplateStudioCard({
                 )}
               </div>
               <p className="text-[11px] text-slate-400 line-clamp-2">{tpl.descripcion}</p>
-              {!isActiveQueue && (
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleSetActiveTemplate(tpl.id);
-                  }}
-                  className="mt-2 text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 cursor-pointer"
-                >
-                  Usar en envíos →
-                </button>
-              )}
+              <div className="mt-2 flex items-center justify-between">
+                {!isActiveQueue ? (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleSetActiveTemplate(tpl.id);
+                    }}
+                    className="text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 cursor-pointer"
+                  >
+                    Usar en envíos →
+                  </button>
+                ) : (
+                  <span className="text-[10px] text-emerald-300/80">Plantilla activa</span>
+                )}
+                {imgCount > 0 && (
+                  <span className="text-[10px] text-slate-300">🖼️ {imgCount}</span>
+                )}
+              </div>
             </div>
           );
         })}
@@ -422,7 +580,7 @@ export default function TemplateStudioCard({
               </div>
             </div>
             <div
-              className="p-6 max-h-[440px] overflow-y-auto"
+              className="p-6 max-h-[520px] overflow-y-auto"
               dangerouslySetInnerHTML={{
                 __html: aiPreview ? aiPreview.html : localPreviewHtml,
               }}
@@ -430,7 +588,7 @@ export default function TemplateStudioCard({
           </div>
         </div>
       ) : (
-        <div className="space-y-4">
+        <div className="space-y-5">
           <div>
             <label className="block text-xs font-semibold text-slate-300 mb-1.5">
               Asunto base del correo
@@ -464,11 +622,154 @@ export default function TemplateStudioCard({
               </div>
             </div>
             <textarea
-              rows={10}
+              rows={9}
               value={draftBody}
               onChange={(e) => setDraftBody(e.target.value)}
               className="bens-input w-full px-3.5 py-3 text-sm leading-relaxed"
             />
+          </div>
+
+          {/* Sección Subida de Imágenes */}
+          <div className="glass-sub p-4 space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-bold text-white">🖼️ Imágenes de la Plantilla</h3>
+                <p className="text-[11px] text-slate-400">
+                  Sube fotos del consultorio, banner corporativo o flyers (JPG, PNG, WebP o GIF). Se optimizan automáticamente para correo.
+                </p>
+              </div>
+              <span className="text-[11px] text-slate-400">{draftImages.length} / 8 imágenes</span>
+            </div>
+
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDragging(true);
+              }}
+              onDragLeave={() => setIsDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDragging(false);
+                handleFilesUpload(e.dataTransfer.files);
+              }}
+              onClick={() => fileInputRef.current?.click()}
+              className={`rounded-2xl border-2 border-dashed p-5 text-center cursor-pointer transition ${
+                isDragging
+                  ? "border-cyan-400 bg-cyan-500/15"
+                  : "border-white/20 bg-slate-950/35 hover:border-cyan-400/50 hover:bg-white/5"
+              }`}
+            >
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/jpeg,image/png,image/webp,image/gif"
+                multiple
+                className="hidden"
+                onChange={(e) => handleFilesUpload(e.target.files)}
+              />
+              <p className="text-xs sm:text-sm font-semibold text-cyan-200">
+                {uploadBusy
+                  ? "⏳ Subiendo y optimizando foto..."
+                  : "📤 Haz clic aquí o arrastra una o varias fotos"}
+              </p>
+              <p className="text-[11px] text-slate-400 mt-1">
+                Se alojan en Supabase Storage con URL HTTPS pública lista para Gmail/Outlook.
+              </p>
+            </div>
+
+            {uploadErr && (
+              <p className="text-xs text-rose-300 bg-rose-500/10 border border-rose-400/30 rounded-xl px-3 py-2">
+                {uploadErr}
+              </p>
+            )}
+
+            {draftImages.length > 0 && (
+              <div className="space-y-2.5 pt-1">
+                {draftImages.map((img, idx) => (
+                  <div
+                    key={`${img.url}-${idx}`}
+                    className="rounded-xl bg-slate-950/50 border border-white/10 p-3 flex flex-col sm:flex-row gap-3 items-start sm:items-center"
+                  >
+                    <img
+                      src={img.url}
+                      alt={img.alt}
+                      className="w-20 h-20 object-cover rounded-lg border border-white/15 shrink-0 bg-white/5"
+                    />
+                    <div className="flex-1 grid grid-cols-1 sm:grid-cols-3 gap-2 w-full">
+                      <div>
+                        <label className="block text-[10px] text-slate-400 mb-0.5">Ubicación en el email</label>
+                        <select
+                          value={img.position}
+                          onChange={(e) =>
+                            updateImageField(idx, {
+                              position: e.target.value as TemplateImage["position"],
+                            })
+                          }
+                          className="bens-input w-full px-2.5 py-1.5 text-xs"
+                        >
+                          <option value="top" className="bg-slate-900">⬆️ Arriba (Banner)</option>
+                          <option value="middle" className="bg-slate-900">↕️ En medio del texto</option>
+                          <option value="bottom" className="bg-slate-900">⬇️ Debajo del texto</option>
+                          <option value="inline" className="bg-slate-900">📌 Manual ({`{{imagen_${idx + 1}}}`})</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] text-slate-400 mb-0.5">Tamaño</label>
+                        <select
+                          value={img.width}
+                          onChange={(e) => updateImageField(idx, { width: Number(e.target.value) })}
+                          className="bens-input w-full px-2.5 py-1.5 text-xs"
+                        >
+                          <option value={540} className="bg-slate-900">Ancho completo (540px)</option>
+                          <option value={380} className="bg-slate-900">Mediano (380px)</option>
+                          <option value={200} className="bg-slate-900">Pequeño / Logo (200px)</option>
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="block text-[10px] text-slate-400 mb-0.5">Enlace al hacer clic</label>
+                        <input
+                          type="text"
+                          value={img.link_url}
+                          onChange={(e) => updateImageField(idx, { link_url: e.target.value })}
+                          placeholder="https://biomagnetismobens.pe"
+                          className="bens-input w-full px-2.5 py-1.5 text-xs"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-3 flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="text"
+                            value={img.alt}
+                            onChange={(e) => updateImageField(idx, { alt: e.target.value })}
+                            placeholder="Texto alternativo"
+                            className="bens-input px-2.5 py-1 text-[11px] w-44"
+                          />
+                          {img.position === "inline" && (
+                            <button
+                              type="button"
+                              onClick={() => insertVariable(`\n\n{{imagen_${idx + 1}}}\n\n`)}
+                              className="px-2.5 py-1 rounded-lg bg-cyan-500/20 border border-cyan-400/40 text-[11px] font-mono text-cyan-200 cursor-pointer"
+                            >
+                              + Insertar {`{{imagen_${idx + 1}}}`}
+                            </button>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => removeImage(idx)}
+                          className="text-xs text-rose-300 hover:text-rose-200 font-semibold cursor-pointer"
+                        >
+                          🗑️ Quitar
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
 
           <div>

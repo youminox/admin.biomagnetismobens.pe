@@ -96,6 +96,16 @@ export async function adminChangePassword(
   return { ok: false, error: res?.error?.message || "No se pudo cambiar la contraseña" };
 }
 
+export async function adminUploadImage(file: {
+  filename: string;
+  content_type: string;
+  base64: string;
+}): Promise<{ url?: string; path?: string; error?: string }> {
+  const res = await adminCall("upload_image", file);
+  if (res?.url) return { url: res.url, path: res.path };
+  return { error: res?.error?.message || res?.error || "No se pudo subir la imagen" };
+}
+
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type DbResult = { data: any; error: AdminError; count: number | null };
 

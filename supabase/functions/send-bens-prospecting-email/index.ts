@@ -26,12 +26,22 @@ interface Prospecto {
   contacto_cargo: string | null;
 }
 
+interface TemplateImage {
+  id: string;
+  url: string;
+  alt: string;
+  link_url: string;
+  position: "top" | "middle" | "bottom" | "inline";
+  width: number;
+}
+
 interface TemplateRow {
   id: string;
   nombre: string;
   asunto_base: string;
   cuerpo_base: string;
   firma_html: string;
+  imagenes: TemplateImage[];
 }
 
 const json = (body: unknown, status = 200) =>
@@ -75,13 +85,53 @@ function linkifyHtml(escaped: string): string {
   );
 }
 
-function buildHtmlDocument(paragraphs: string[], firmaHtml: string): string {
-  const bodyBlocks = paragraphs
-    .map((para) => {
-      const safe = linkifyHtml(escapeHtml(para)).replace(/\n/g, "<br>");
-      return `<p style="margin:0 0 15px;">${safe}</p>`;
-    })
-    .join("\n    ");
+function renderImageHtml(img: TemplateImage): string {
+  const w = Math.min(600, Math.max(120, Math.round(Number(img.width || 540))));
+  const alt = escapeHtml(img.alt || "Biomagnetismo Bens");
+  const imgTag = `<img src="${escapeHtml(img.url)}" alt="${alt}" width="${w}" style="display:block;margin:0 auto;width:100%;max-width:${w}px;height:auto;border-radius:10px;border:0;" />`;
+  const inner = img.link_url && /^https?:\/\//i.test(img.link_url)
+    ? `<a href="${escapeHtml(img.link_url)}" target="_blank" style="text-decoration:none;">${imgTag}</a>`
+    : imgTag;
+  return `<div style="margin:16px 0;text-align:center;">${inner}</div>`;
+}
+
+function buildHtmlDocument(paragraphs: string[], firmaHtml: string, images: TemplateImage[] = []): string {
+  const validImages = (images || []).filter((i) => i && typeof i.url === "string" && i.url.startsWith("https://"));
+  const topBlocks = validImages.filter((i) => i.position === "top").map(renderImageHtml);
+  const midBlocks = validImages.filter((i) => i.position === "middle").map(renderImageHtml);
+  const botBlocks = validImages.filter((i) => i.position === "bottom").map(renderImageHtml);
+
+  const inlineMap = new Map<string, TemplateImage>();
+  validImages.forEach((img, idx) => {
+    inlineMap.set(`{{imagen_${idx + 1}}}`, img);
+    if (img.id) inlineMap.set(`{{${img.id}}}`, img);
+  });
+
+  const middleInsertIdx = paragraphs.length > 1 ? 1 : 0;
+  const rendered: string[] = [...topBlocks];
+
+  paragraphs.forEach((para, idx) => {
+    const trimmed = para.trim();
+    const directImg = inlineMap.get(trimmed);
+    if (directImg) {
+      rendered.push(renderImageHtml(directImg));
+    } else {
+      let safe = linkifyHtml(escapeHtml(para)).replace(/\n/g, "<br>");
+      for (const [marker, img] of inlineMap.entries()) {
+        const escMarker = escapeHtml(marker);
+        if (safe.includes(escMarker)) {
+          safe = safe.split(escMarker).join(renderImageHtml(img));
+        }
+      }
+      rendered.push(`<p style="margin:0 0 15px;">${safe}</p>`);
+    }
+    if (idx === middleInsertIdx && midBlocks.length > 0) {
+      rendered.push(...midBlocks);
+    }
+  });
+
+  rendered.push(...botBlocks);
+  const bodyBlocks = rendered.join("\n    ");
 
   return `<!DOCTYPE html>
 <html>
@@ -151,7 +201,8 @@ Tu tarea es adaptar LIGERAMENTE el asunto y los párrafos de un correo de prospe
 Reglas estrictas:
 1. Conserva la estructura general y todos los párrafos esenciales. Solo ajusta ligeramente el asunto, el saludo y 1 o 2 frases para conectar con el rubro ("${params.prospecto.categoria}") y su ubicación ("${params.prospecto.distrito || params.prospecto.ciudad}", "${params.prospecto.ciudad}").
 2. Si la ciudad NO es Lima ni Callao, NO digas que el consultorio está "a pocos minutos" de su oficina; menciona que pueden atenderse cuando visiten Lima o aprovechar la formación/materiales online en https://biomagnetismobens.pe.
-3. Responde ÚNICAMENTE en JSON válido con el formato: {"subject": "...", "body_paragraphs": ["...", "..."]}.`;
+3. Si aparece algún marcador como {{imagen_1}} o {{imagen_2}}, consérvalo exactamente igual en el texto o como párrafo independiente.
+4. Responde ÚNICAMENTE en JSON válido con el formato: {"subject": "...", "body_paragraphs": ["...", "..."]}.`;
 
   const userPrompt = JSON.stringify({
     empresa: params.prospecto.empresa,
@@ -282,6 +333,11 @@ Deno.serve(async (req: Request) => {
       asunto_base: body.template_override?.asunto_base ?? tplRow?.asunto_base ?? "Bienestar para {{empresa}}",
       cuerpo_base: body.template_override?.cuerpo_base ?? tplRow?.cuerpo_base ?? "{{saludo}}:\n\nPresentamos Biomagnetismo Bens.",
       firma_html: body.template_override?.firma_html ?? tplRow?.firma_html ?? "",
+      imagenes: Array.isArray(body.template_override?.imagenes)
+        ? body.template_override.imagenes
+        : Array.isArray(tplRow?.imagenes)
+          ? tplRow.imagenes
+          : [],
     };
 
     const aiModel = ALLOWED_AI_MODELS.includes(String(body.ai_model || queue?.ai_model))
@@ -340,7 +396,7 @@ Deno.serve(async (req: Request) => {
           costUsd: 0,
         };
 
-    const html = buildHtmlDocument(adapted.paragraphs, template.firma_html);
+    const html = buildHtmlDocument(adapted.paragraphs, template.firma_html, template.imagenes);
     const text = buildPlainText(adapted.paragraphs, prospecto.empresa);
 
     // MODO PREVIEW: no envía email
