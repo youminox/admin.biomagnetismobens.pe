@@ -1,0 +1,195 @@
+@import "tailwindcss";
+
+:root {
+  --bens-blue: #0093dd;
+  --bens-cyan: #22d3ee;
+  --bens-lime: #8cc63f;
+  --bens-plum: #7a1f3d;
+  --bens-ink: #050d14;
+  --display: var(--font-outfit), "Outfit", system-ui, sans-serif;
+  --body: var(--font-inter), "Inter", system-ui, -apple-system, sans-serif;
+}
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    font-family: var(--body);
+    color: #f1f5f9;
+    background: #050d14;
+    overflow-x: hidden;
+  }
+  h1, h2, h3, h4 {
+    font-family: var(--display);
+    letter-spacing: -0.025em;
+  }
+}
+
+/* Fondo atmosférico estilo Prunex1 */
+.bens-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: -2;
+  overflow: hidden;
+  background:
+    radial-gradient(55% 55% at 82% 20%, rgba(122, 31, 61, 0.28) 0%, transparent 65%),
+    radial-gradient(50% 55% at 15% 15%, rgba(0, 147, 221, 0.34) 0%, transparent 62%),
+    radial-gradient(45% 45% at 55% 95%, rgba(140, 198, 63, 0.14) 0%, transparent 70%),
+    linear-gradient(160deg, #041522 0%, #070d16 55%, #160812 100%);
+}
+
+.bens-aurora {
+  position: absolute;
+  inset: -30%;
+  background:
+    radial-gradient(32% 30% at 70% 35%, rgba(34, 211, 238, 0.24), transparent 70%),
+    radial-gradient(30% 34% at 35% 65%, rgba(122, 31, 61, 0.32), transparent 70%),
+    radial-gradient(26% 26% at 58% 75%, rgba(140, 198, 63, 0.16), transparent 70%);
+  animation: bensAurora 30s linear infinite;
+  will-change: transform;
+  opacity: 0.9;
+}
+
+@keyframes bensAurora {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.bens-grid {
+  position: fixed;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+  background-size: 54px 54px;
+  mask-image: radial-gradient(ellipse at 50% 30%, #000 30%, transparent 80%);
+  -webkit-mask-image: radial-gradient(ellipse at 50% 30%, #000 30%, transparent 80%);
+}
+
+/* Texto degradado animado */
+.text-gradient {
+  background: linear-gradient(105deg, #d4f59c 0%, #8cc63f 25%, #5cc8ff 55%, #a78bfa 80%, #22d3ee 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  background-size: 220% auto;
+  animation: gradMove 7s ease-in-out infinite alternate;
+}
+
+@keyframes gradMove {
+  to {
+    background-position: 100% center;
+  }
+}
+
+/* Tarjetas Glassmorphism */
+.glass-card {
+  background: rgba(15, 23, 42, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-radius: 22px;
+  box-shadow: 0 20px 50px -24px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  transition: border-color 0.25s ease, box-shadow 0.25s ease, transform 0.25s ease;
+}
+
+.glass-card:hover {
+  border-color: rgba(34, 211, 238, 0.22);
+}
+
+.glass-sub {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 16px;
+}
+
+/* Botón con barrido de brillo .shine */
+.btn-shine {
+  position: relative;
+  overflow: hidden;
+  isolation: isolate;
+  transition: transform 0.18s ease, box-shadow 0.2s ease, opacity 0.2s ease;
+}
+.btn-shine:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.btn-shine::after {
+  content: "";
+  position: absolute;
+  inset: -2px;
+  background: linear-gradient(110deg, transparent 30%, rgba(255, 255, 255, 0.42) 48%, transparent 66%);
+  transform: translateX(-120%);
+  animation: bensShine 3.8s ease-in-out infinite;
+  z-index: 1;
+  pointer-events: none;
+}
+
+@keyframes bensShine {
+  0%, 55% {
+    transform: translateX(-120%);
+  }
+  85%, 100% {
+    transform: translateX(120%);
+  }
+}
+
+/* Live dot pulsante */
+.live-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #10b981;
+  box-shadow: 0 0 12px #10b981;
+  animation: livePulse 1.8s infinite;
+}
+
+@keyframes livePulse {
+  0%, 100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.45;
+    transform: scale(0.82);
+  }
+}
+
+/* Inputs oscuros limpios */
+.bens-input {
+  background: rgba(2, 6, 23, 0.6);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 12px;
+  color: #f8fafc;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+.bens-input:focus {
+  outline: none;
+  border-color: #22d3ee;
+  box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.16);
+}
+.bens-input::placeholder {
+  color: #64748b;
+}
+
+/* Scrollbar sutil */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: rgba(15, 23, 42, 0.5);
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(34, 211, 238, 0.45);
+}
