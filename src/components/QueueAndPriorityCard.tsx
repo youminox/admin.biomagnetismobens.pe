@@ -43,7 +43,7 @@ export default function QueueAndPriorityCard({
   }, [queue]);
 
   const loadNextPreview = async () => {
-    const { data } = await adminDb.rpc("bens_pending_prospectos");
+    const { data } = await adminDb.rpc("bens_pending_prospectos", { p_limit: 5 });
     if (Array.isArray(data)) {
       setNextInQueue(data.slice(0, 5));
     }

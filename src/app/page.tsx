@@ -53,46 +53,67 @@ export default function AdminHomePage() {
   const fetchAllData = useCallback(async (silent = false) => {
     if (!silent) setLoading(true);
 
-    async function fetchPaged<T>(
-      build: (
-        from: number,
-        to: number
-      ) => PromiseLike<{ data: T[] | null; error: { message: string } | null }>
-    ) {
-      const out: T[] = [];
-      for (let from = 0; ; from += 1000) {
-        const { data, error } = await build(from, from + 999);
-        if (error) return { data: out, error };
-        out.push(...(data || []));
-        if (!data || data.length < 1000) return { data: out, error: null };
+    async function fetchProspectosParallel(): Promise<Prospecto[]> {
+      const first = await adminDb
+        .from("bens_prospectos")
+        .select(
+          "id, empresa, email, ciudad, distrito, categoria, contacto_nombre, sitio_web, activo",
+          { count: "exact" }
+        )
+        .eq("activo", true)
+        .order("ciudad", { ascending: true })
+        .order("distrito", { ascending: true })
+        .order("id", { ascending: true })
+        .range(0, 999);
+
+      const out: Prospecto[] = [...((first.data || []) as Prospecto[])];
+      const total = typeof first.count === "number" ? first.count : out.length;
+      if (total <= 1000 || out.length < 1000) return out;
+
+      const ranges: Array<[number, number]> = [];
+      for (let from = 1000; from < total; from += 1000) {
+        ranges.push([from, from + 999]);
       }
+
+      for (let i = 0; i < ranges.length; i += 5) {
+        const chunk = ranges.slice(i, i + 5);
+        const results = await Promise.all(
+          chunk.map(([from, to]) =>
+            adminDb
+              .from("bens_prospectos")
+              .select("id, empresa, email, ciudad, distrito, categoria, contacto_nombre, sitio_web, activo")
+              .eq("activo", true)
+              .order("ciudad", { ascending: true })
+              .order("distrito", { ascending: true })
+              .order("id", { ascending: true })
+              .range(from, to)
+          )
+        );
+        for (const r of results) {
+          if (Array.isArray(r.data)) out.push(...(r.data as Prospecto[]));
+        }
+      }
+      return out;
     }
 
-    const [pRes, lRes, tRes, qRes, todayRes] = await Promise.all([
-      fetchPaged<Prospecto>((from, to) =>
-        adminDb
-          .from("bens_prospectos")
-          .select("id, empresa, email, ciudad, distrito, categoria, contacto_nombre, contacto_cargo, sitio_web, telefono, notas, activo")
-          .eq("activo", true)
-          .order("ciudad", { ascending: true })
-          .order("distrito", { ascending: true })
-          .order("id", { ascending: true })
-          .range(from, to)
-      ),
-      fetchPaged<EmailLog>((from, to) =>
-        adminDb
-          .from("bens_email_log")
-          .select("*")
-          .order("created_at", { ascending: false })
-          .order("id", { ascending: true })
-          .range(from, to)
-      ),
+    async function fetchRecentLogs(): Promise<EmailLog[]> {
+      const { data } = await adminDb
+        .from("bens_email_log")
+        .select("*")
+        .order("created_at", { ascending: false })
+        .order("id", { ascending: true })
+        .range(0, 999);
+      return (data || []) as EmailLog[];
+    }
+
+    const [pRows, logRows, tRes, qRes, todayRes] = await Promise.all([
+      fetchProspectosParallel(),
+      fetchRecentLogs(),
       adminDb.from("bens_email_templates").select("*").order("is_default", { ascending: false }),
       adminDb.from("bens_send_queue").select("*").eq("id", 1).maybeSingle(),
       adminDb.rpc("bens_sent_today"),
     ]);
 
-    const logRows = (lRes.data || []) as EmailLog[];
     setLogs(logRows);
     if (Array.isArray(tRes.data)) setTemplates(tRes.data as EmailTemplate[]);
     if (qRes.data) setQueue(qRes.data as SendQueue);
@@ -101,21 +122,36 @@ export default function AdminHomePage() {
     const oneYearAgo = new Date();
     oneYearAgo.setFullYear(oneYearAgo.getFullYear() - 1);
 
-    const enriched: ProspectoWithStatus[] = ((pRes.data || []) as Prospecto[]).map((p) => {
+    // Pre-indexar logs en O(M) para cruzar 13,000+ prospectos instantáneamente
+    const sentByProspecto = new Map<string, EmailLog>();
+    const sentByEmail = new Map<string, EmailLog>();
+    const errByProspecto = new Map<string, EmailLog>();
+
+    for (const l of logRows) {
+      if (l.status === "sent") {
+        if (l.prospecto_id && !sentByProspecto.has(l.prospecto_id)) {
+          sentByProspecto.set(l.prospecto_id, l);
+        }
+        const em = (l.email_to || "").trim().toLowerCase();
+        if (em && !sentByEmail.has(em)) {
+          sentByEmail.set(em, l);
+        }
+      } else if (l.status === "error" && l.prospecto_id && !errByProspecto.has(l.prospecto_id)) {
+        errByProspecto.set(l.prospecto_id, l);
+      }
+    }
+
+    const enriched: ProspectoWithStatus[] = pRows.map((p) => {
       const hasEmail = Boolean(p.email && p.email.trim());
       const emailNorm = hasEmail ? p.email.trim().toLowerCase() : "";
-      const sentLogs = logRows.filter(
-        (l) =>
-          l.status === "sent" &&
-          (l.prospecto_id === p.id || (emailNorm !== "" && (l.email_to || "").trim().toLowerCase() === emailNorm))
-      );
-      const lastSent = sentLogs[0] || null;
+      const lastSent = sentByProspecto.get(p.id) || (emailNorm ? sentByEmail.get(emailNorm) : undefined) || null;
       const lastSentDate = lastSent?.sent_at ? new Date(lastSent.sent_at) : null;
       const canSend = hasEmail && (!lastSentDate || lastSentDate < oneYearAgo);
 
-      const errorLogs = logRows.filter((l) => l.prospecto_id === p.id && l.status === "error");
-      const hasError =
-        errorLogs.length > 0 && (!lastSent || new Date(errorLogs[0].created_at) > new Date(lastSent.created_at));
+      const lastErr = errByProspecto.get(p.id);
+      const hasError = Boolean(
+        lastErr && (!lastSent || new Date(lastErr.created_at) > new Date(lastSent.created_at))
+      );
 
       let emailStatus: ProspectoWithStatus["email_status"] = "pendiente";
       if (!hasEmail) emailStatus = "sin_email";

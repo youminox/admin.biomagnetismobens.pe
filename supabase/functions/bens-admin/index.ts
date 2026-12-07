@@ -357,6 +357,22 @@ Deno.serve(async (req: Request) => {
         const { data: pub } = supabase.storage.from("content-images").getPublicUrl(objectPath);
         return json({ url: pub.publicUrl, path: objectPath });
       }
+      case "bulk_insert_prospectos": {
+        const rawRows = Array.isArray(body.rows) ? body.rows.slice(0, 500) : [];
+        const cleanRows: Record<string, unknown>[] = [];
+        for (const row of rawRows) {
+          try {
+            cleanRows.push(sanitizeProspectoWrite((row || {}) as Record<string, unknown>, true));
+          } catch {
+            // ignorar fila inválida
+          }
+        }
+        if (cleanRows.length === 0) return json({ submitted: 0, error: null });
+        const { error } = await supabase
+          .from("bens_prospectos")
+          .upsert(cleanRows, { onConflict: "email_norm", ignoreDuplicates: true });
+        return json({ submitted: cleanRows.length, error: error?.message || null }, error ? 500 : 200);
+      }
       case "db":
         return json(await runDb(body));
       case "rpc": {
