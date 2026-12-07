@@ -225,20 +225,20 @@ export default function AdminHomePage() {
 
         <StatsStrip stats={stats} loading={loading} />
 
+        <QueueAndPriorityCard
+          queue={queue}
+          sentToday={sentToday}
+          prospectos={prospectos}
+          loading={loading}
+          onReload={() => fetchAllData(true)}
+        />
+
         <ConfigAndTestCard queue={queue} onQueueUpdated={() => fetchAllData(true)} />
 
         <TemplateStudioCard
           templates={templates}
           queue={queue}
           prospectos={prospectos}
-          onReload={() => fetchAllData(true)}
-        />
-
-        <QueueAndPriorityCard
-          queue={queue}
-          sentToday={sentToday}
-          prospectos={prospectos}
-          loading={loading}
           onReload={() => fetchAllData(true)}
         />
 
