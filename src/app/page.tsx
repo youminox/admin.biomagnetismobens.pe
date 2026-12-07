@@ -223,8 +223,6 @@ export default function AdminHomePage() {
           onLoggedOut={() => setAuthState("guest")}
         />
 
-        <StatsStrip stats={stats} loading={loading} />
-
         <QueueAndPriorityCard
           queue={queue}
           sentToday={sentToday}
@@ -232,6 +230,8 @@ export default function AdminHomePage() {
           loading={loading}
           onReload={() => fetchAllData(true)}
         />
+
+        <StatsStrip stats={stats} loading={loading} />
 
         <ConfigAndTestCard queue={queue} onQueueUpdated={() => fetchAllData(true)} />
 
