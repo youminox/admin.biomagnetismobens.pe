@@ -10,14 +10,44 @@ import {
   type TemplateImage,
 } from "@/lib/types";
 
+function toTitleCaseEs(str: string): string {
+  const lowerWords = new Set(["de", "del", "la", "las", "los", "y", "e"]);
+  return str
+    .trim()
+    .replace(/\s+/g, " ")
+    .split(" ")
+    .map((word, idx) => {
+      const low = word.toLowerCase();
+      if (idx > 0 && lowerWords.has(low)) return low;
+      return low.charAt(0).toUpperCase() + low.slice(1);
+    })
+    .join(" ");
+}
+
+function formatContactName(raw: string | null | undefined): string {
+  const clean = (raw || "").trim();
+  if (!clean) return "";
+  if (clean.includes(",")) {
+    const [apellidos, ...rest] = clean.split(",");
+    const nombres = rest.join(" ").trim();
+    const full = nombres ? `${nombres} ${apellidos.trim()}` : apellidos.trim();
+    return toTitleCaseEs(full);
+  }
+  if (clean === clean.toUpperCase() && /[A-ZÁÉÍÓÚÑ]/.test(clean)) {
+    return toTitleCaseEs(clean);
+  }
+  return clean.replace(/\s+/g, " ");
+}
+
 function localInterpolate(raw: string, p: ProspectoWithStatus | null): string {
   const empresa = p?.empresa || "Estudio Jurídico Pacífico S.A.C.";
   const distrito = p?.distrito || "Santiago de Surco";
   const ciudad = p?.ciudad || "Lima";
   const categoria = p?.categoria || "Estudios de Abogados y Notarías";
-  const contacto = p?.contacto_nombre?.trim() || `equipo de ${empresa}`;
-  const saludo = p?.contacto_nombre?.trim()
-    ? `Estimado/a ${p.contacto_nombre.trim()}`
+  const formattedName = formatContactName(p?.contacto_nombre);
+  const contacto = formattedName || `equipo de ${empresa}`;
+  const saludo = formattedName
+    ? `Estimado/a ${formattedName}`
     : `Estimado equipo de ${empresa}`;
   const ubicacion = p?.distrito
     ? ` en ${p.distrito}`
@@ -161,7 +191,6 @@ export default function TemplateStudioCard({
   prospectos: ProspectoWithStatus[];
   onReload: () => Promise<void>;
 }) {
-  const [selectedId, setSelectedId] = useState<string>("integral");
   const [modeTab, setModeTab] = useState<"preview" | "edit">("preview");
   const [sampleId, setSampleId] = useState<string>("");
 
@@ -192,15 +221,15 @@ export default function TemplateStudioCard({
   const [aiConfigBusy, setAiConfigBusy] = useState(false);
 
   useEffect(() => {
-    if (queue?.active_template_id && templates.some((t) => t.id === queue.active_template_id)) {
-      setSelectedId((prev) => prev || queue.active_template_id);
-    }
     if (queue) setHintDraft(queue.ia_custom_hint || "");
-  }, [queue, templates]);
+  }, [queue]);
 
   const currentTemplate = useMemo(
-    () => templates.find((t) => t.id === selectedId) || templates[0] || null,
-    [templates, selectedId]
+    () =>
+      templates.find((t) => t.id === (queue?.active_template_id || "integral")) ||
+      templates[0] ||
+      null,
+    [templates, queue?.active_template_id]
   );
 
   useEffect(() => {
@@ -214,13 +243,45 @@ export default function TemplateStudioCard({
     setUploadErr("");
   }, [currentTemplate]);
 
+  const previewProspectos = useMemo(() => {
+    const allowLima = queue?.enviar_lima ?? true;
+    const allowProv = queue?.enviar_provincias ?? false;
+    const prioDistritos =
+      queue?.prioridad_distritos && queue.prioridad_distritos.length > 0
+        ? queue.prioridad_distritos
+        : ["Santiago de Surco", "La Molina", "San Borja", "Miraflores"];
+
+    const rank = (p: ProspectoWithStatus) => {
+      const inLima = p.ciudad === "Lima" || p.ciudad === "Callao";
+      if (allowLima && inLima) {
+        const idx = prioDistritos.indexOf(p.distrito);
+        if (idx !== -1) return idx;
+        return 100;
+      }
+      if (allowProv && !inLima) return 200;
+      if (inLima) return 300;
+      return 400;
+    };
+
+    return [...prospectos]
+      .sort((a, b) => {
+        const diff = rank(a) - rank(b);
+        if (diff !== 0) return diff;
+        const aHasContact = a.contacto_nombre?.trim() ? 0 : 1;
+        const bHasContact = b.contacto_nombre?.trim() ? 0 : 1;
+        if (aHasContact !== bHasContact) return aHasContact - bHasContact;
+        return a.empresa.localeCompare(b.empresa);
+      })
+      .slice(0, 100);
+  }, [prospectos, queue]);
+
   const sampleProspecto = useMemo(() => {
     if (sampleId) {
       const found = prospectos.find((p) => p.id === sampleId);
       if (found) return found;
     }
-    return prospectos[0] || null;
-  }, [prospectos, sampleId]);
+    return previewProspectos[0] || null;
+  }, [prospectos, previewProspectos, sampleId]);
 
   const localPreviewSubject = useMemo(
     () => localInterpolate(draftSubject, sampleProspecto),
@@ -231,12 +292,6 @@ export default function TemplateStudioCard({
     () => buildLocalHtml(localInterpolate(draftBody, sampleProspecto), draftFirma, draftImages),
     [draftBody, draftFirma, draftImages, sampleProspecto]
   );
-
-  const handleSetActiveTemplate = async (id: string) => {
-    setSelectedId(id);
-    await adminDb.from("bens_send_queue").update({ active_template_id: id }).eq("id", 1);
-    await onReload();
-  };
 
   const handleSaveTemplate = async () => {
     if (!currentTemplate) return;
@@ -452,54 +507,26 @@ export default function TemplateStudioCard({
         </div>
       </div>
 
-      {/* Selector de plantillas */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 mb-5">
-        {templates.map((tpl) => {
-          const isSelected = tpl.id === currentTemplate?.id;
-          const isActiveQueue = tpl.id === queue?.active_template_id;
-          const imgCount = Array.isArray(tpl.imagenes) ? tpl.imagenes.length : 0;
-          return (
-            <div
-              key={tpl.id}
-              onClick={() => setSelectedId(tpl.id)}
-              className={`p-3.5 rounded-2xl border cursor-pointer transition ${
-                isSelected
-                  ? "bg-cyan-500/12 border-cyan-400/50 shadow-lg shadow-cyan-500/10"
-                  : "bg-white/4 border-white/10 hover:border-white/25"
-              }`}
-            >
-              <div className="flex items-center justify-between gap-2 mb-1">
-                <span className="text-xs font-bold text-white truncate">{tpl.nombre}</span>
-                {isActiveQueue && (
-                  <span className="shrink-0 px-2 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-[10px] font-bold text-emerald-300">
-                    EN USO
-                  </span>
-                )}
-              </div>
-              <p className="text-[11px] text-slate-400 line-clamp-2">{tpl.descripcion}</p>
-              <div className="mt-2 flex items-center justify-between">
-                {!isActiveQueue ? (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleSetActiveTemplate(tpl.id);
-                    }}
-                    className="text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 cursor-pointer"
-                  >
-                    Usar en envíos →
-                  </button>
-                ) : (
-                  <span className="text-[10px] text-emerald-300/80">Plantilla activa</span>
-                )}
-                {imgCount > 0 && (
-                  <span className="text-[10px] text-slate-300">🖼️ {imgCount}</span>
-                )}
-              </div>
+      {/* Plantilla Global Única */}
+      {currentTemplate && (
+        <div className="mb-5 p-4 rounded-2xl bg-cyan-500/10 border border-cyan-400/35 flex flex-wrap items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-sm font-bold text-white">🌐 {currentTemplate.nombre}</span>
+              <span className="px-2.5 py-0.5 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-[10px] font-bold text-emerald-300">
+                PLANTILLA GLOBAL ACTIVA
+              </span>
+              {draftImages.length > 0 && (
+                <span className="text-[11px] text-slate-300">🖼️ {draftImages.length} imagen(es)</span>
+              )}
             </div>
-          );
-        })}
-      </div>
+            <p className="text-xs text-slate-300 mt-1">
+              {currentTemplate.descripcion ||
+                "Mensaje global único adaptado ligeramente por IA según el rubro y ubicación de cada empresa."}
+            </p>
+          </div>
+        </div>
+      )}
 
       {modeTab === "preview" ? (
         <div className="space-y-4">
@@ -514,12 +541,12 @@ export default function TemplateStudioCard({
                 }}
                 className="bens-input flex-1 max-w-md px-3 py-2 text-xs"
               >
-                {prospectos.length === 0 ? (
+                {previewProspectos.length === 0 ? (
                   <option value="" className="bg-slate-900">
                     Estudio Jurídico Pacífico S.A.C. (Santiago de Surco, Lima)
                   </option>
                 ) : (
-                  prospectos.slice(0, 80).map((p) => (
+                  previewProspectos.map((p) => (
                     <option key={p.id} value={p.id} className="bg-slate-900 text-white">
                       {p.empresa} ({p.distrito || p.ciudad} · {p.categoria})
                     </option>

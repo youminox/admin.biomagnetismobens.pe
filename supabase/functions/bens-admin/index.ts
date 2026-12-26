@@ -114,6 +114,9 @@ function sanitizeQueueUpdate(values: Record<string, unknown>) {
     if (h >= 1 && h <= 23) out.hora_fin = h;
   }
   if ("solo_laborables" in values) out.solo_laborables = values.solo_laborables === true;
+  if ("enviar_lima" in values) out.enviar_lima = values.enviar_lima === true;
+  if ("enviar_provincias" in values) out.enviar_provincias = values.enviar_provincias === true;
+  if ("solo_distritos_prioritarios" in values) out.solo_distritos_prioritarios = values.solo_distritos_prioritarios === true;
   if ("active_template_id" in values) out.active_template_id = String(values.active_template_id || "integral").slice(0, 50);
   if ("cc_emails" in values) {
     const arr = Array.isArray(values.cc_emails) ? values.cc_emails : [];

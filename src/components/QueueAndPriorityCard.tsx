@@ -9,6 +9,17 @@ import {
   type SendQueue,
 } from "@/lib/types";
 
+const DEFAULT_LIMA_DISTRICTS = [
+  "Santiago de Surco",
+  "La Molina",
+  "San Borja",
+  "Miraflores",
+];
+
+function isLimaCity(ciudad: string | null | undefined): boolean {
+  return ciudad === "Lima" || ciudad === "Callao";
+}
+
 export default function QueueAndPriorityCard({
   queue,
   sentToday,
@@ -27,12 +38,16 @@ export default function QueueAndPriorityCard({
   const touchedRef = useRef(false);
   const [showPriorityEditor, setShowPriorityEditor] = useState(false);
 
-  const [prioCiudades, setPrioCiudades] = useState<string[]>(["Lima", "Callao"]);
-  const [prioDistritos, setPrioDistritos] = useState<string[]>([]);
+  const [prioCiudades, setPrioCiudades] = useState<string[]>(["Lima"]);
+  const [prioDistritos, setPrioDistritos] = useState<string[]>(DEFAULT_LIMA_DISTRICTS);
   const [prioCategorias, setPrioCategorias] = useState<string[]>([]);
   const [nextInQueue, setNextInQueue] = useState<
     Array<{ id: string; empresa: string; ciudad: string; distrito: string; categoria: string }>
   >([]);
+
+  const enviarLima = queue?.enviar_lima ?? true;
+  const enviarProvincias = queue?.enviar_provincias ?? false;
+  const soloDistritosPrioritarios = queue?.solo_distritos_prioritarios ?? true;
 
   useEffect(() => {
     if (!queue) return;
@@ -66,15 +81,58 @@ export default function QueueAndPriorityCard({
     [prospectos]
   );
 
+  const limaDistrictStats = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of prospectos) {
+      if (p.email_status !== "pendiente") continue;
+      if (!isLimaCity(p.ciudad) || !p.distrito) continue;
+      counts.set(p.distrito, (counts.get(p.distrito) || 0) + 1);
+    }
+    const entries = Array.from(counts.entries()).filter(
+      ([dist, count]) => count >= 10 || prioDistritos.includes(dist) || DEFAULT_LIMA_DISTRICTS.includes(dist)
+    );
+    return entries.sort((a, b) => {
+      const aIdx = prioDistritos.indexOf(a[0]);
+      const bIdx = prioDistritos.indexOf(b[0]);
+      if (aIdx !== -1 && bIdx !== -1) return aIdx - bIdx;
+      if (aIdx !== -1) return -1;
+      if (bIdx !== -1) return 1;
+      return b[1] - a[1];
+    });
+  }, [prospectos, prioDistritos]);
+
+  const scopeCounts = useMemo(() => {
+    let limaMarked = 0;
+    let limaAll = 0;
+    let provincias = 0;
+    for (const p of prospectos) {
+      if (p.email_status !== "pendiente") continue;
+      if (isLimaCity(p.ciudad)) {
+        limaAll++;
+        if (prioDistritos.includes(p.distrito)) limaMarked++;
+      } else {
+        provincias++;
+      }
+    }
+    return { limaMarked, limaAll, provincias };
+  }, [prospectos, prioDistritos]);
+
   const pendingCount = useMemo(() => {
     return prospectos.filter((p) => {
       if (p.email_status !== "pendiente") return false;
+      const inLima = isLimaCity(p.ciudad);
+      if (inLima) {
+        if (!enviarLima) return false;
+        if (soloDistritosPrioritarios && !prioDistritos.includes(p.distrito)) return false;
+      } else {
+        if (!enviarProvincias) return false;
+      }
       if (queue?.filtro_ciudad && p.ciudad !== queue.filtro_ciudad) return false;
       if (queue?.filtro_distrito && p.distrito !== queue.filtro_distrito) return false;
       if (queue?.filtro_categoria && p.categoria !== queue.filtro_categoria) return false;
       return true;
     }).length;
-  }, [prospectos, queue]);
+  }, [prospectos, queue, enviarLima, enviarProvincias, soloDistritosPrioritarios, prioDistritos]);
 
   const etaText = useMemo(() => {
     const limit = queue?.active ? queue.daily_limit : limitInput;
@@ -88,6 +146,31 @@ export default function QueueAndPriorityCard({
   const togglePriority = (list: string[], setList: (v: string[]) => void, item: string) => {
     if (list.includes(item)) setList(list.filter((x) => x !== item));
     else setList([...list, item]);
+  };
+
+  const handleUpdateQueuePatch = async (patch: Record<string, unknown>) => {
+    setBusy(true);
+    await adminDb.from("bens_send_queue").update(patch).eq("id", 1);
+    setBusy(false);
+    await onReload();
+    await loadNextPreview();
+  };
+
+  const handleToggleLimaDistrict = async (distrito: string) => {
+    const next = prioDistritos.includes(distrito)
+      ? prioDistritos.filter((x) => x !== distrito)
+      : [...prioDistritos, distrito];
+    setPrioDistritos(next);
+    await handleUpdateQueuePatch({ prioridad_distritos: next });
+  };
+
+  const handleResetDefaultLimaDistricts = async () => {
+    setPrioDistritos(DEFAULT_LIMA_DISTRICTS);
+    await handleUpdateQueuePatch({
+      enviar_lima: true,
+      solo_distritos_prioritarios: true,
+      prioridad_distritos: DEFAULT_LIMA_DISTRICTS,
+    });
   };
 
   const handleSavePriorities = async () => {
@@ -232,6 +315,146 @@ export default function QueueAndPriorityCard({
         </div>
       </div>
 
+      {/* Control directo: Lima / Provincias + Distritos iniciales de Lima */}
+      <div className="mt-4 p-4 rounded-2xl bg-slate-950/45 border border-white/10 space-y-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <p className="text-xs font-bold text-white">🌎 Destino de envíos (Lima / Provincias)</p>
+            <p className="text-[11px] text-slate-400">
+              Activa o desactiva cada zona. Mientras <strong>Provincias</strong> esté apagado, ningún correo saldrá fuera de Lima.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => handleUpdateQueuePatch({ enviar_lima: !enviarLima })}
+              className={`px-4 py-2 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center gap-2 disabled:opacity-60 ${
+                enviarLima
+                  ? "bg-emerald-500/20 border-emerald-400/60 text-emerald-100 shadow-md shadow-emerald-500/15"
+                  : "bg-white/5 border-white/15 text-slate-400 hover:text-white"
+              }`}
+            >
+              <span>🏙️ Lima</span>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                  enviarLima ? "bg-emerald-400 text-slate-950" : "bg-white/10 text-slate-400"
+                }`}
+              >
+                {enviarLima ? "ACTIVO" : "INACTIVO"}
+              </span>
+              <span className="text-[11px] opacity-80">
+                ({soloDistritosPrioritarios ? scopeCounts.limaMarked : scopeCounts.limaAll})
+              </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => handleUpdateQueuePatch({ enviar_provincias: !enviarProvincias })}
+              className={`px-4 py-2 rounded-xl text-xs font-bold border transition cursor-pointer flex items-center gap-2 disabled:opacity-60 ${
+                enviarProvincias
+                  ? "bg-cyan-500/20 border-cyan-400/60 text-cyan-100 shadow-md shadow-cyan-500/15"
+                  : "bg-white/5 border-white/15 text-slate-400 hover:text-white"
+              }`}
+            >
+              <span>🗺️ Provincias</span>
+              <span
+                className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${
+                  enviarProvincias ? "bg-cyan-300 text-slate-950" : "bg-white/10 text-slate-400"
+                }`}
+              >
+                {enviarProvincias ? "ACTIVO" : "INACTIVO"}
+              </span>
+              <span className="text-[11px] opacity-80">({scopeCounts.provincias})</span>
+            </button>
+          </div>
+        </div>
+
+        {!enviarLima && !enviarProvincias && (
+          <div className="px-3.5 py-2 rounded-xl bg-amber-500/12 border border-amber-400/35 text-xs text-amber-200">
+            ⚠️ Activa <strong>Lima</strong> y/o <strong>Provincias</strong> para habilitar la cola de envíos.
+          </div>
+        )}
+
+        {enviarLima && (
+          <div className="pt-3 border-t border-white/10 space-y-2.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-bold text-lime-300">
+                  📍 Distritos de Lima ({prioDistritos.length} marcados)
+                </span>
+                <div className="inline-flex rounded-full bg-slate-950/70 border border-white/10 p-0.5">
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleUpdateQueuePatch({ solo_distritos_prioritarios: true })}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition cursor-pointer ${
+                      soloDistritosPrioritarios
+                        ? "bg-lime-400 text-slate-950 font-bold"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    Solo marcados
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleUpdateQueuePatch({ solo_distritos_prioritarios: false })}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold transition cursor-pointer ${
+                      !soloDistritosPrioritarios
+                        ? "bg-cyan-400 text-slate-950 font-bold"
+                        : "text-slate-400 hover:text-white"
+                    }`}
+                  >
+                    Todo Lima (marcados primero)
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={handleResetDefaultLimaDistricts}
+                className="text-[11px] font-semibold text-cyan-300 hover:text-cyan-200 hover:underline cursor-pointer"
+              >
+                ↺ Restaurar 4 iniciales (Surco, La Molina, San Borja, Miraflores)
+              </button>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto pr-1">
+              {limaDistrictStats.map(([dist, count]) => {
+                const idx = prioDistritos.indexOf(dist);
+                const selected = idx !== -1;
+                return (
+                  <button
+                    key={dist}
+                    type="button"
+                    disabled={busy}
+                    onClick={() => handleToggleLimaDistrict(dist)}
+                    className={`px-2.5 py-1 rounded-full text-[11px] font-semibold border transition cursor-pointer disabled:opacity-60 ${
+                      selected
+                        ? "bg-lime-500/25 border-lime-400 text-lime-100"
+                        : "bg-white/5 border-white/10 text-slate-400 hover:text-white hover:border-white/25"
+                    }`}
+                  >
+                    {selected ? `#${idx + 1} ✓ ` : "+ "}
+                    {dist} <span className="opacity-75">({count})</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {soloDistritosPrioritarios && prioDistritos.length === 0 && (
+              <p className="text-[11px] text-amber-300">
+                Marca al menos un distrito de Lima o cambia a &quot;Todo Lima&quot;.
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+
       {/* Scope activo si se filtró por lote */}
       {activeScopeBadges.length > 0 && (
         <div className="mt-3 flex flex-wrap items-center gap-2 text-xs">
@@ -269,6 +492,13 @@ export default function QueueAndPriorityCard({
             🗓 Estimado: <strong className="text-cyan-300">{etaText}</strong>
           </span>
         )}
+      </div>
+
+      <div className="mt-2.5 text-xs text-slate-400">
+        <strong className="text-slate-200">Próximas en salir:</strong>{" "}
+        {nextInQueue.length === 0
+          ? "Ninguna pendiente con el filtro actual"
+          : nextInQueue.map((n) => `${n.empresa} (${n.distrito || n.ciudad})`).join(" → ")}
       </div>
 
       {queue?.last_message && (

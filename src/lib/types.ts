@@ -69,6 +69,9 @@ export interface SendQueue {
   hora_inicio: number;
   hora_fin: number;
   solo_laborables: boolean;
+  enviar_lima: boolean;
+  enviar_provincias: boolean;
+  solo_distritos_prioritarios: boolean;
   active_template_id: string;
   cc_emails: string[];
   ia_enabled: boolean;

@@ -58,9 +58,39 @@ function escapeHtml(text: string): string {
     .replace(/"/g, "&quot;");
 }
 
+function toTitleCaseEs(str: string): string {
+  const lowerWords = new Set(["de", "del", "la", "las", "los", "y", "e"]);
+  return str
+    .trim()
+    .replace(/\s+/g, " ")
+    .split(" ")
+    .map((word, idx) => {
+      const low = word.toLowerCase();
+      if (idx > 0 && lowerWords.has(low)) return low;
+      return low.charAt(0).toUpperCase() + low.slice(1);
+    })
+    .join(" ");
+}
+
+function formatContactName(raw: string | null | undefined): string {
+  const clean = (raw || "").trim();
+  if (!clean) return "";
+  if (clean.includes(",")) {
+    const [apellidos, ...rest] = clean.split(",");
+    const nombres = rest.join(" ").trim();
+    const full = nombres ? `${nombres} ${apellidos.trim()}` : apellidos.trim();
+    return toTitleCaseEs(full);
+  }
+  if (clean === clean.toUpperCase() && /[A-ZÁÉÍÓÚÑ]/.test(clean)) {
+    return toTitleCaseEs(clean);
+  }
+  return clean.replace(/\s+/g, " ");
+}
+
 function interpolateText(raw: string, p: Prospecto): string {
-  const saludo = p.contacto_nombre?.trim()
-    ? `Estimado/a ${p.contacto_nombre.trim()}`
+  const formattedName = formatContactName(p.contacto_nombre);
+  const saludo = formattedName
+    ? `Estimado/a ${formattedName}`
     : `Estimado equipo de ${p.empresa}`;
   const ubicacion = p.distrito?.trim()
     ? ` en ${p.distrito.trim()}`
@@ -71,7 +101,7 @@ function interpolateText(raw: string, p: Prospecto): string {
   return raw
     .replace(/\{\{\s*saludo\s*\}\}/gi, saludo)
     .replace(/\{\{\s*empresa\s*\}\}/gi, p.empresa || "su empresa")
-    .replace(/\{\{\s*contacto\s*\}\}/gi, p.contacto_nombre?.trim() || `equipo de ${p.empresa}`)
+    .replace(/\{\{\s*contacto\s*\}\}/gi, formattedName || `equipo de ${p.empresa}`)
     .replace(/\{\{\s*distrito\s*\}\}/gi, p.distrito?.trim() || p.ciudad?.trim() || "su localidad")
     .replace(/\{\{\s*ciudad\s*\}\}/gi, p.ciudad?.trim() || "Perú")
     .replace(/\{\{\s*categoria\s*\}\}/gi, p.categoria?.trim() || "su sector")
@@ -148,10 +178,10 @@ function buildHtmlDocument(paragraphs: string[], firmaHtml: string, images: Temp
 </html>`;
 }
 
-function buildPlainText(paragraphs: string[], empresa: string): string {
+function buildPlainText(paragraphs: string[]): string {
   return (
     paragraphs.join("\n\n") +
-    `\n\n---\nBencio Lingán — Biomagnetismo Bens\nAv. Encalada, frente al C.C. El Polo — Santiago de Surco (Estacionamiento interno)\nhttps://biomagnetismobens.pe | info@biomagnetismobens.pe\n\nNota: El biomagnetismo es una práctica complementaria orientada al bienestar de ${empresa} y sus colaboradores; no sustituye la evaluación ni los tratamientos médicos profesionales.`
+    `\n\n---\nBencio Lingán — Terapeuta en Biomagnetismo\nBiomagnetismo Bens\nConsultorio: Av. Encalada, frente al C.C. El Polo — Santiago de Surco (Estacionamiento interno)\nWeb y Reservas: https://biomagnetismobens.pe\nCorreo: info@biomagnetismobens.pe\nNota: El biomagnetismo es una práctica complementaria orientada al bienestar y no sustituye la evaluación ni los tratamientos indicados por profesionales de salud.`
   );
 }
 
@@ -199,17 +229,18 @@ Tu tarea es adaptar LIGERAMENTE el asunto y los párrafos de un correo de prospe
 - Web: https://biomagnetismobens.pe
 
 Reglas estrictas:
-1. Conserva la estructura general y todos los párrafos esenciales. Solo ajusta ligeramente el asunto, el saludo y 1 o 2 frases para conectar con el rubro ("${params.prospecto.categoria}") y su ubicación ("${params.prospecto.distrito || params.prospecto.ciudad}", "${params.prospecto.ciudad}").
-2. Si la ciudad NO es Lima ni Callao, NO digas que el consultorio está "a pocos minutos" de su oficina; menciona que pueden atenderse cuando visiten Lima o aprovechar la formación/materiales online en https://biomagnetismobens.pe.
-3. Si aparece algún marcador como {{imagen_1}} o {{imagen_2}}, consérvalo exactamente igual en el texto o como párrafo independiente.
-4. Responde ÚNICAMENTE en JSON válido con el formato: {"subject": "...", "body_paragraphs": ["...", "..."]}.`;
+1. PROHIBIDO mencionar u ofrecer cursos online, formación online, talleres, manuales o libros. El correo trata únicamente sobre sesiones presenciales de Biomagnetismo en el consultorio de Santiago de Surco y la posibilidad de coordinar un beneficio o convenio de bienestar corporativo para optimizar el bienestar y la eficiencia en el trabajo de su empresa.
+2. Conserva fielmente la estructura general y el sentido de todos los párrafos base. Solo ajusta de forma muy sutil el asunto, el saludo (manteniendo el nombre ya formateado en orden natural) y 1 o 2 frases para conectar con el rubro ("${params.prospecto.categoria}") y su ubicación ("${params.prospecto.distrito || params.prospecto.ciudad}", "${params.prospecto.ciudad}").
+3. Si la ciudad NO es Lima ni Callao, NO digas que el consultorio está "a pocos minutos" de su oficina ni ofrezcas cursos online; menciona con naturalidad que el beneficio o convenio presencial en nuestro consultorio de Santiago de Surco (Lima) está disponible para sus directivos y colaboradores cuando visiten o tengan actividades en Lima, y ajusta el asunto para que sea coherente.
+4. Si aparece algún marcador como {{imagen_1}} o {{imagen_2}}, consérvalo exactamente igual en el texto o como párrafo independiente.
+5. Responde ÚNICAMENTE en JSON válido con el formato: {"subject": "...", "body_paragraphs": ["...", "..."]}.`;
 
   const userPrompt = JSON.stringify({
     empresa: params.prospecto.empresa,
     categoria: params.prospecto.categoria,
     ciudad: params.prospecto.ciudad,
     distrito: params.prospecto.distrito,
-    contacto: params.prospecto.contacto_nombre || null,
+    contacto: formatContactName(params.prospecto.contacto_nombre) || null,
     indicacion_extra: params.customHint || null,
     asunto_base: params.baseSubject,
     parrafos_base: params.baseParagraphs,
@@ -397,7 +428,7 @@ Deno.serve(async (req: Request) => {
         };
 
     const html = buildHtmlDocument(adapted.paragraphs, template.firma_html, template.imagenes);
-    const text = buildPlainText(adapted.paragraphs, prospecto.empresa);
+    const text = buildPlainText(adapted.paragraphs);
 
     // MODO PREVIEW: no envía email
     if (mode === "preview") {
